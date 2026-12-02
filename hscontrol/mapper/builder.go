@@ -111,8 +111,30 @@ func (b *MapResponseBuilder) WithDebugType(t debugType) *MapResponseBuilder {
 }
 
 // WithDERPMap adds the DERP map to the response.
+//
+// PureStream：relay 关闭时，无中继权益的节点收到 STUN-only map——区域仍可做
+// NAT 探测，但客户端不会再尝试经该区域中继。这只是客户端提示，真正的强制点
+// 是 handlers.go 的 DERP admission；旧客户端或改过的客户端忽略 STUNOnly 也
+// 连不上 relay。
 func (b *MapResponseBuilder) WithDERPMap() *MapResponseBuilder {
-	b.resp.DERPMap = b.mapper.state.DERPMap().AsStruct()
+	derpMap := b.mapper.state.DERPMap().AsStruct()
+
+	if derpMap != nil && b.mapper.cfg != nil &&
+		b.mapper.cfg.PureStream.Relay.Mode == types.PureStreamRelayModeOff {
+		if node, ok := b.mapper.state.GetNodeByID(b.nodeID); ok &&
+			!b.mapper.cfg.PureStream.NodeMayUseRelay(node) {
+			for _, region := range derpMap.Regions {
+				for _, node := range region.Nodes {
+					if node != nil {
+						node.STUNOnly = true
+					}
+				}
+			}
+		}
+	}
+
+	b.resp.DERPMap = derpMap
+
 	return b
 }
 

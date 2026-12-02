@@ -38,4 +38,10 @@ var (
 		Name:      "mapresponse_ended_total",
 		Help:      "total count of new mapsessions ended",
 	}, []string{"reason"})
+	// PureStream fork：DERP relay 准入决策（权益强制点的可观测面）。
+	derpRelayAdmission = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: prometheusNamespace,
+		Name:      "derp_relay_admission_total",
+		Help:      "DERP relay admission decisions (PureStream relay entitlement).",
+	}, []string{"result"})
 )

@@ -149,18 +149,34 @@ func (h *Headscale) handleVerifyRequest(
 
 	nodes := h.state.ListNodes()
 
-	// Check if any node has the requested NodeKey
-	var nodeKeyFound bool
+	// DERP admission 是 PureStream relay 权益的服务端强制点：只有显式带
+	// tag:pure-relay-* 的节点放行；改过的客户端无法绕过。
+	var found, allow bool
 
 	for _, node := range nodes.All() {
 		if node.NodeKey() == derpAdmitClientRequest.NodePublic {
-			nodeKeyFound = true
+			found = true
+			allow = true
+
+			if h.cfg != nil {
+				allow = h.cfg.PureStream.NodeMayUseRelay(node)
+			}
+
 			break
 		}
 	}
 
+	switch {
+	case !found:
+		derpRelayAdmission.WithLabelValues("unknown_node").Inc()
+	case allow:
+		derpRelayAdmission.WithLabelValues("allowed").Inc()
+	default:
+		derpRelayAdmission.WithLabelValues("denied").Inc()
+	}
+
 	resp := &tailcfg.DERPAdmitClientResponse{
-		Allow: nodeKeyFound,
+		Allow: allow,
 	}
 
 	return json.NewEncoder(writer).Encode(resp)

@@ -144,6 +144,9 @@ type Config struct {
 
 	Policy PolicyConfig
 
+	// PureStream 是 PureStream fork 的扩展配置（relay 准入等）。
+	PureStream PureStreamConfig
+
 	Tuning Tuning
 }
 
@@ -462,6 +465,9 @@ func LoadConfig(path string, isFile bool) error {
 	viper.SetDefault("derp.server.automatically_add_embedded_derp_region", true)
 	viper.SetDefault("derp.update_frequency", "3h")
 
+	// PureStream fork：默认完全关闭 relay，只保留 STUN/直连。
+	viper.SetDefault("purestream.relay.mode", string(PureStreamRelayModeOff))
+
 	viper.SetDefault("unix_socket", "/var/run/headscale/headscale.sock")
 	viper.SetDefault("unix_socket_permission", "0o770")
 
@@ -630,6 +636,28 @@ func validateServerConfig() error {
 
 	if viper.GetString("noise.private_key_path") == "" {
 		errorText += "Fatal config error: headscale now requires a new `noise.private_key_path` field in the config file for the Tailscale v2 protocol\n"
+	}
+
+	// PureStream relay 准入：mode 必须可识别；禁用 relay 时 DERP admission
+	// 是唯一强制点，verify_clients 必须开启，否则配置无法生效。
+	switch mode := PureStreamRelayMode(viper.GetString("purestream.relay.mode")); mode {
+	case PureStreamRelayModeOff:
+		if viper.GetBool("derp.server.enabled") && !viper.GetBool("derp.server.verify_clients") {
+			errorText += "Fatal config error: purestream.relay.mode=off requires derp.server.verify_clients=true (DERP admission is the enforcement point)\n"
+		}
+
+		// 外部 DERP map 不受本 fork 的 admission 控制；配置了它们就无法保证
+		// “完全不给 relay”，直接拒绝启动，避免误以为已控制。
+		if len(viper.GetStringSlice("derp.urls")) > 0 || len(viper.GetStringSlice("derp.paths")) > 0 {
+			errorText += "Fatal config error: purestream.relay.mode=off cannot enforce relay control on external DERP maps; remove derp.urls/derp.paths\n"
+		}
+	case PureStreamRelayModeOpen:
+		// 允许保留上游行为（排障/临时回退）。
+	default:
+		errorText += fmt.Sprintf(
+			"Fatal config error: purestream.relay.mode %q is invalid, allowed: %q, %q\n",
+			mode, PureStreamRelayModeOff, PureStreamRelayModeOpen,
+		)
 	}
 
 	if (viper.GetString("tls_letsencrypt_hostname") != "") &&
@@ -1332,6 +1360,12 @@ func LoadServerConfig() (*Config, error) {
 		},
 
 		Policy: policyConfig(),
+
+		PureStream: PureStreamConfig{
+			Relay: PureStreamRelayConfig{
+				Mode: PureStreamRelayMode(viper.GetString("purestream.relay.mode")),
+			},
+		},
 
 		CLI: CLIConfig{
 			Address:  viper.GetString("cli.address"),
