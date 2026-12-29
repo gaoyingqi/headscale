@@ -320,11 +320,11 @@ func (api headscaleV1APIServer) SetTags(
 	// Validate tags not empty - tagged nodes must have at least one tag
 	if len(request.GetTags()) == 0 {
 		return &v1.SetTagsResponse{
-				Node: nil,
-			}, status.Error(
-				codes.InvalidArgument,
-				"cannot remove all tags from a node - tagged nodes must have at least one tag",
-			)
+			Node: nil,
+		}, status.Error(
+			codes.InvalidArgument,
+			"cannot remove all tags from a node - tagged nodes must have at least one tag",
+		)
 	}
 
 	// Validate tag format
@@ -448,6 +448,16 @@ func (api headscaleV1APIServer) DeleteNode(
 	return &v1.DeleteNodeResponse{}, nil
 }
 
+// mapExpireNodeError 将节点已不存在的错误映射为 gRPC NotFound（HTTP 404），
+// 供 Central 在并发撤销/替换时幂等处理；ErrNodeNotFound 为防御性兼容。
+func mapExpireNodeError(err error, nodeID uint64) error {
+	if errors.Is(err, state.ErrNodeNotInNodeStore) || errors.Is(err, state.ErrNodeNotFound) {
+		return status.Errorf(codes.NotFound, "node not found: %d", nodeID)
+	}
+
+	return err
+}
+
 func (api headscaleV1APIServer) ExpireNode(
 	ctx context.Context,
 	request *v1.ExpireNodeRequest,
@@ -465,7 +475,7 @@ func (api headscaleV1APIServer) ExpireNode(
 			types.NodeID(request.GetNodeId()), nil,
 		)
 		if err != nil {
-			return nil, err
+			return nil, mapExpireNodeError(err, request.GetNodeId())
 		}
 
 		api.h.Change(nodeChange)
@@ -491,7 +501,7 @@ func (api headscaleV1APIServer) ExpireNode(
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, mapExpireNodeError(err, request.GetNodeId())
 	}
 
 	// TODO(kradalby): Ensure that both the selfupdate and peer updates are sent

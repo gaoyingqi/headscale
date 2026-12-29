@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/cenkalti/backoff/v5"
 	"github.com/davecgh/go-spew/spew"
@@ -1259,6 +1260,36 @@ func (l *acmeLogger) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// maxRequestIDLen 是访问日志中保留的入站 X-Request-ID 最大字符数。
+const maxRequestIDLen = 128
+
+// sanitizeRequestID 清洗入站 X-Request-ID：移除控制字符并截断到 128 个字符。
+// 返回空串表示请求未带该头或清洗后为空，访问日志应省略 request_id 字段。
+func sanitizeRequestID(raw string) string {
+	if raw == "" {
+		return ""
+	}
+
+	var b strings.Builder
+
+	count := 0
+
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			continue
+		}
+
+		if count >= maxRequestIDLen {
+			break
+		}
+
+		b.WriteRune(r)
+		count++
+	}
+
+	return b.String()
+}
+
 // [zerologRequestLogger] implements chi's [middleware.LogFormatter]
 // to route HTTP request logs through zerolog.
 type zerologRequestLogger struct{}
@@ -1266,19 +1297,23 @@ type zerologRequestLogger struct{}
 func (z *zerologRequestLogger) NewLogEntry(
 	r *http.Request,
 ) middleware.LogEntry {
+	// 只取入站请求头原值，不读 chi middleware.RequestID 写入 context 的自动生成 ID，
+	// 这样日志中的 request_id 才能与上游（Central/代理）透传的关联 ID 对齐。
 	return &zerologLogEntry{
-		method: r.Method,
-		path:   r.URL.Path,
-		proto:  r.Proto,
-		remote: r.RemoteAddr,
+		method:    r.Method,
+		path:      r.URL.Path,
+		proto:     r.Proto,
+		remote:    r.RemoteAddr,
+		requestID: sanitizeRequestID(r.Header.Get("X-Request-ID")),
 	}
 }
 
 type zerologLogEntry struct {
-	method string
-	path   string
-	proto  string
-	remote string
+	method    string
+	path      string
+	proto     string
+	remote    string
+	requestID string
 }
 
 func (e *zerologLogEntry) Write(
@@ -1287,11 +1322,27 @@ func (e *zerologLogEntry) Write(
 	elapsed time.Duration,
 	extra any,
 ) {
-	log.Info().
+	writeAccessLog(&log.Logger, e, status, bytes, elapsed)
+}
+
+// writeAccessLog 输出访问日志；request_id 为空时省略该字段，独立成函数便于单测。
+func writeAccessLog(
+	logger *zl.Logger,
+	e *zerologLogEntry,
+	status, bytes int,
+	elapsed time.Duration,
+) {
+	event := logger.Info().
 		Str("method", e.method).
 		Str("path", e.path).
 		Str("proto", e.proto).
-		Str("remote", e.remote).
+		Str("remote", e.remote)
+
+	if e.requestID != "" {
+		event = event.Str("request_id", e.requestID)
+	}
+
+	event.
 		Int("status", status).
 		Int("bytes", bytes).
 		Dur("elapsed", elapsed).

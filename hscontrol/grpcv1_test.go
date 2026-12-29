@@ -852,6 +852,49 @@ func TestExpireNode_RefusesUnencodableExpiry(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestExpireNode_MissingNodeReturnsNotFound 验证节点已不在 NodeStore 或数据库时，
+// ExpireNode 在默认过期与禁用过期两条分支都返回 gRPC NotFound（HTTP 404），
+// 供 Central 幂等处理并发撤销/替换。
+func TestExpireNode_MissingNodeReturnsNotFound(t *testing.T) {
+	t.Parallel()
+
+	app := createTestApp(t)
+	apiServer := newHeadscaleV1APIServer(app)
+
+	const missingNodeID = 999999
+
+	tests := []struct {
+		name    string
+		request *v1.ExpireNodeRequest
+	}{
+		{
+			name: "default expiry",
+			request: &v1.ExpireNodeRequest{
+				NodeId: missingNodeID,
+			},
+		},
+		{
+			name: "disable expiry",
+			request: &v1.ExpireNodeRequest{
+				NodeId:        missingNodeID,
+				DisableExpiry: true,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := apiServer.ExpireNode(context.Background(), tt.request)
+			require.Error(t, err)
+
+			st, ok := status.FromError(err)
+			require.True(t, ok, "error should be a gRPC status error")
+			assert.Equal(t, codes.NotFound, st.Code())
+			assert.Equal(t, "node not found: 999999", st.Message())
+		})
+	}
+}
+
 func TestDebugCreateNode_AdmissionFailure(t *testing.T) {
 	app := createTestApp(t, func(cfg *types.Config) {
 		cfg.Tuning.RegisterCacheMaxEntries = 1

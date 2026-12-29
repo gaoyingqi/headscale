@@ -44,12 +44,30 @@ purestream:
 - 当前不售卖中转，没有节点会带 `tag:pure-relay-*`，等价于全部节点禁用 relay。
 - 后续接订阅权益时，由 Central 通过 `SetTags` 维护 `tag:pure-relay-*`，撤销即移除 tag，无需再改客户端。
 
+### 2. 节点 expire 缺失节点返回 NotFound + 访问日志 X-Request-ID
+
+- `ExpireNode` 的 `disable_expiry` 分支与正常过期分支，对已不在 NodeStore 的节点
+  统一返回 gRPC `NotFound`（`node not found: <id>`，grpc-gateway 映射为 HTTP 404），
+  避免并发撤销/替换时暴露为 500，供 Central 幂等处理。
+- HTTP 访问日志记录入站 `X-Request-ID` 到 `request_id` 字段：只取请求头原值（不取
+  chi 自动生成的 request ID），移除控制字符并截断到 128 字符，空值省略该字段，
+  便于按 Central 透传的关联 ID 排障。
+
+实现位置：
+
+| 文件 | 作用 |
+|---|---|
+| `hscontrol/grpcv1.go` | `ExpireNode` 将 `state.ErrNodeNotInNodeStore` / `state.ErrNodeNotFound` 映射为 gRPC `NotFound` |
+| `hscontrol/app.go` | `zerologLogEntry` 记录并输出清洗、截断后的入站 `X-Request-ID` |
+| `hscontrol/grpcv1_test.go` | 缺失节点在两种 expiry 分支均返回 `NotFound` 的回归测试 |
+| `hscontrol/app_test.go` | `X-Request-ID` 清洗/截断与访问日志字段单测 |
+
 ## 验证
 
 ```sh
 go build ./...
-go test ./hscontrol/types ./hscontrol -run 'PureStream|DERPAdmission'
-go test ./hscontrol/mapper
+go test ./hscontrol/types ./hscontrol -run 'ExpireNode|PureStream|DERPAdmission'
+go test ./hscontrol/mapper ./hscontrol/state
 ```
 
 真实服务验证可用 purestream 仓库的 `scripts/test_tunnel_e2e.sh`，设置 `HEADSCALE_BIN` 指向本 fork 构建的二进制。`mode=off` 时该 E2E 仍应通过（loopback 直连）；客户端日志应出现 `no non-STUNOnly nodes for region 999`。
